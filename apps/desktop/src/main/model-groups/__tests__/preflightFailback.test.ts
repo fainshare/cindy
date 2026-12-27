@@ -22,6 +22,7 @@ import {
   readModelGroupBindingForDispatch,
   readModelGroupSessionBinding,
 } from '../sessionBindings.js';
+import type { ModelGroupSourceStatusQuery } from '../sourceStatus.js';
 import { evaluateModelGroupBeforeSend } from '../turnRouting.js';
 
 const owner = vi.hoisted(() => ({ file: '' }));
@@ -81,7 +82,7 @@ function makePorts(params: {
   facts: () => ModelGroupCandidateFacts[];
   now: () => number;
   readTaskAccount?: (sessionId: string, providerId: string, nativeSessionId?: string | null) => string | undefined;
-  sourceStatus?: (candidate: { agentKind: string; providerId: string; model: string; agentDeviceId?: string | null }) => { kind: 'ok' } | { kind: 'disabled'; reason: 'provider-disabled'; sourceName: string };
+  sourceStatus?: ModelGroupSourceStatusQuery;
 }) {
   const writeSwitchNote = vi.fn(async () => {});
   const performCrossSwitch = vi.fn<RunModelGroupBeforeSendPorts['performCrossSwitch']>(async (input) => {
@@ -136,7 +137,7 @@ function makePorts(params: {
     evaluateTurnRouting: (sid, current, turn) => evaluateModelGroupBeforeSend({
       readBinding: readModelGroupBindingForDispatch,
       readTaskAccount: params.readTaskAccount,
-      sourceStatus: params.sourceStatus as Parameters<typeof evaluateModelGroupBeforeSend>[0]['sourceStatus'],
+      sourceStatus: params.sourceStatus,
       config: params.config,
       candidateFacts: async () => params.facts(),
       now: params.now,
@@ -204,7 +205,7 @@ describe('model-group preflight-unavailable automatic failback', () => {
       preflightFallback: { originKey: PRIMARY_KEY, at: T0, cause: 'preflight-unavailable' },
     });
 
-    // Verify anchor survives disk reload (cold restart).
+    // reset-modules: model a cold start without the in-memory dispatch binding index.
     vi.resetModules();
     const reloaded = await import('../sessionBindings.js');
     expect(await reloaded.readModelGroupBindingForDispatch(sid)).toMatchObject({
@@ -268,7 +269,9 @@ describe('model-group preflight-unavailable automatic failback', () => {
       evaluateModelGroupBeforeSend({
         readBinding: readModelGroupBindingForDispatch,
         sourceStatus: overrides?.disabled
-          ? ((c) => (c.providerId === PRIMARY.providerId ? { kind: 'disabled', reason: 'provider-disabled', sourceName: 'OpenAI' } : { kind: 'ok' })) as Parameters<typeof evaluateModelGroupBeforeSend>[0]['sourceStatus']
+          ? ((c) => (c.providerId === PRIMARY.providerId
+            ? { kind: 'disabled', reason: 'suspended', sourceName: 'OpenAI' }
+            : { kind: 'normal' }))
           : undefined,
         config: () => config,
         candidateFacts: async () => [
