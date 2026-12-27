@@ -213,7 +213,6 @@ describe('model-group preflight-unavailable automatic failback', () => {
       preflightFallback: { originKey: PRIMARY_KEY, at: T0, cause: 'preflight-unavailable' },
     });
 
-    // Chained downgrade B -> C keeps original preferred anchor A.
     const chainId = 'sess-chain';
     now = T0 + 10_000;
     const chainRow = {
@@ -284,36 +283,28 @@ describe('model-group preflight-unavailable automatic failback', () => {
         lastTurnEndedAt: overrides?.lastTurnEndedAt ?? row.lastTurnEndedAt,
       }, { hasImages: overrides?.hasImages });
 
-    // 1. Still unavailable
     expect(await evalWith(makeFact({ modelName: 'GPT', sourceName: 'OpenAI', available: false })))
       .toEqual({ action: 'keep', reason: 'cache-warm' });
-    // 2. Cooling down
     expect(await evalWith(makeFact({ modelName: 'GPT', sourceName: 'OpenAI', available: true, coolingUntilMs: now + 60_000 })))
       .toEqual({ action: 'keep', reason: 'cache-warm' });
-    // 3. Quota limited
     expect(await evalWith(makeFact({
       modelName: 'GPT', sourceName: 'OpenAI', available: true,
       windows: [{ usedPercent: 100, resetAtMs: now + 600_000, windowMs: 3_600_000 }],
     }))).toEqual({ action: 'keep', reason: 'cache-warm' });
-    // 4. Hard disabled
     expect(await evalWith(makeFact({ modelName: 'GPT', sourceName: 'OpenAI', available: true }), { disabled: true }))
       .toEqual({ action: 'keep', reason: 'cache-warm' });
-    // 5. Fallback turn cache still warm
     expect(await evalWith(makeFact({ modelName: 'GPT', sourceName: 'OpenAI', available: true }), { lastTurnEndedAt: now - 60_000 }))
       .toEqual({ action: 'keep', reason: 'cache-warm' });
-    // 6. Downgrade cooldown not yet elapsed
     bindModelGroupSession(sid, SELECTION, BACKUP_KEY, T0 - 60_000, {
       preflightFallback: { originKey: PRIMARY_KEY, at: T0 - 60_000, cause: 'preflight-unavailable' },
     });
     expect(await evalWith(makeFact({ modelName: 'GPT', sourceName: 'OpenAI', available: true })))
       .toEqual({ action: 'keep', reason: 'cache-warm' });
-    // 7. Image turn when recovered primary lacks vision
     bindModelGroupSession(sid, SELECTION, BACKUP_KEY, T0 - TTL - 10_000, {
       preflightFallback: { originKey: PRIMARY_KEY, at: T0 - TTL - 10_000, cause: 'preflight-unavailable' },
     });
     expect(await evalWith(makeFact({ modelName: 'GPT', sourceName: 'OpenAI', available: true, acceptsImage: false }), { hasImages: true }))
       .toEqual({ action: 'keep', reason: 'cache-warm' });
-    // Anchor remains intact throughout all non-switch evaluations.
     expect(readModelGroupSessionBinding(sid)?.preflightFallback?.originKey).toBe(PRIMARY_KEY);
   });
 
@@ -370,7 +361,6 @@ describe('model-group preflight-unavailable automatic failback', () => {
     expect(readModelGroupSessionBinding(sid)?.pickedKey).toBe(PRIMARY_KEY);
     expect(readModelGroupSessionBinding(sid)?.preflightFallback).toBeUndefined();
 
-    // Subsequent turn stays cleanly on primary without extra switching.
     now += TTL + 1_000;
     const steady = await runModelGroupBeforeSend(ports, sid);
     expect(steady).toEqual({ switched: false });
@@ -399,24 +389,19 @@ describe('model-group preflight-unavailable automatic failback', () => {
       now: () => now,
     }, sid, row);
 
-    // 1. autoSwitch: false
     bindModelGroupSession(sid, SELECTION, BACKUP_KEY, T0, {
       preflightFallback: { originKey: PRIMARY_KEY, at: T0, cause: 'preflight-unavailable' },
     });
     expect(await evalConfig(makeOrderRoute({ autoSwitch: false }))).toEqual({ action: 'keep', reason: 'cache-warm' });
 
-    // 2. Non-order strategy
     expect(await evalConfig(makeOrderRoute({ strategy: 'expiring' }))).toEqual({ action: 'keep', reason: 'cache-warm' });
 
-    // 3. Reordered so original candidate is no longer preferred
     expect(await evalConfig(makeOrderRoute({ candidates: [BACKUP, PRIMARY] }))).toEqual({ action: 'keep', reason: 'cache-warm' });
 
-    // 4. Manual choice revision clears preflightFallback and blocks failback
     expect(linkModelGroupManualChoice(sid, BACKUP_KEY, 'manual-rev-1')).toBe(true);
     expect(readModelGroupSessionBinding(sid)?.preflightFallback).toBeUndefined();
     expect(await evalConfig(makeOrderRoute())).toEqual({ action: 'keep', reason: 'cache-warm' });
 
-    // 5. Explicit re-bind by user (without preflightFallback) drops any fallback anchor
     bindModelGroupSession(sid, SELECTION, BACKUP_KEY, T0, {
       preflightFallback: { originKey: PRIMARY_KEY, at: T0, cause: 'preflight-unavailable' },
     });
@@ -433,7 +418,6 @@ describe('model-group preflight-unavailable automatic failback', () => {
       preflightFallback: { originKey: PRIMARY_KEY, at: T0, cause: 'preflight-unavailable' },
     });
 
-    // #21972: autoResume retry never fails back even when primary looks healthy.
     const autoResumeDecision = await evaluateModelGroupBeforeSend({
       readBinding: readModelGroupBindingForDispatch,
       config: () => config,
@@ -451,7 +435,6 @@ describe('model-group preflight-unavailable automatic failback', () => {
     }, { autoResume: true });
     expect(autoResumeDecision).toEqual({ action: 'keep', reason: 'cache-warm' });
 
-    // #21972: excludedCandidateKeys also blocks failing back to a candidate that failed in this turn.
     const excludedDecision = await evaluateModelGroupBeforeSend({
       readBinding: readModelGroupBindingForDispatch,
       config: () => config,
@@ -469,7 +452,6 @@ describe('model-group preflight-unavailable automatic failback', () => {
     }, { excludedCandidateKeys: new Set([PRIMARY_KEY]) });
     expect(excludedDecision).toEqual({ action: 'keep', reason: 'cache-warm' });
 
-    // #18143: closed source without enabled peers stays put when it still has quota.
     const closedA: ModelGroupCandidate = { agentKind: 'codex', providerId: 'a', model: 'm', off: true };
     const openB: ModelGroupCandidate = { agentKind: 'codex', providerId: 'b', model: 'm' };
     bindModelGroupSession(sid, SELECTION, modelGroupCandidateKey(closedA), T0);
@@ -490,7 +472,6 @@ describe('model-group preflight-unavailable automatic failback', () => {
     });
     expect(closedDecision).toEqual({ action: 'keep', reason: 'current-optimal' });
 
-    // #19989: ACP native account mismatch still triggers preflight-unavailable failover.
     const acpPrimary: ModelGroupCandidate = { ...BACKUP, accountId: 'acct-1' };
     bindModelGroupSession(sid, SELECTION, modelGroupCandidateKey(acpPrimary), T0, {
       preflightFallback: { originKey: PRIMARY_KEY, at: T0, cause: 'preflight-unavailable' },
@@ -515,9 +496,14 @@ describe('model-group preflight-unavailable automatic failback', () => {
     expect(mismatchDecision).toMatchObject({
       action: 'switch',
       cause: 'preflight-unavailable',
-      target: { agentKind: 'codex', providerId: PRIMARY.providerId, model: PRIMARY.model },
+      crossAccount: true,
+      target: {
+        agentKind: 'acp',
+        providerId: acpPrimary.providerId,
+        model: acpPrimary.model,
+        accountId: 'acct-1',
+      },
     });
-    // Because nativeAccountMismatch triggered the switch, no stale fallback anchor is persisted.
     if (mismatchDecision.action === 'switch') {
       expect(mismatchDecision.preflightFallback).toBeUndefined();
     }
